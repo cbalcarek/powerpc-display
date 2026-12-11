@@ -17,6 +17,7 @@ struct Hello {
     var supportsPalette: Bool { flags & Int(G4_HELLO_FLAG_PAL) != 0 }
     var supportsInput: Bool { flags & Int(G4_HELLO_FLAG_INPUT) != 0 }
     var supportsAudio: Bool { flags & Int(G4_HELLO_FLAG_AUDIO) != 0 }
+    var supportsDiag: Bool { flags & Int(G4_HELLO_FLAG_DIAG) != 0 }
 }
 
 /// Paired PowerPC Macs. Keys live in the login keychain; names (for display

@@ -119,6 +119,11 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
     var sentInputOn = false                    // we asked it for its keyboard and mouse
     var audioOn = false                        // capturing sound for it
     var audioTap: AnyObject?                   // SystemAudioTap while capturing that way (encQ)
+    var clientDiag = false                     // ...and answers diagnostics requests (0.15+)
+    var diagLogsOn = false                     // it sends us its log lines (Diagnostics)
+    var quietOKUntil = 0.0                     // it's running a benchmark: no answers expected till then
+    var snapshotWaiters: [UInt32: SnapshotWaiter] = [:]
+    var nextSnapshotID: UInt32 = 1
     // --- sound being packed (audioQ) ---
     var adpcm = [g4_adpcm_state](repeating: g4_adpcm_state(pred: 0, index: 0), count: 2)
     var audioPending: [Int16] = []             // interleaved stereo, waiting for a whole packet
@@ -356,6 +361,10 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
                 clientSleeps = hello.mac.count == 6
                 clientInput = hello.supportsInput
                 clientAudio = hello.supportsAudio
+                clientDiag = hello.supportsDiag
+                diagLogsOn = false
+                quietOKUntil = 0
+                snapshotWaiters = [:]
                 beginStreaming(sock, yuv: yuv, halfVideo: half, mirroring: mirroring)
                 if let e = enc { g4enc_set_palette(e, hello.supportsPalette ? 1 : 0) }
             }
@@ -381,7 +390,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
             inputMap = (did, sc, ox, oy)
             lastInputSeq = 0
             loggedFirstClick = false
-            encQ.async { self.refreshInputOn() }
+            encQ.async { self.refreshInputOn(); self.refreshDiag() }
             DispatchQueue.main.async {
                 self.cursor.start(host: self, displayID: did, scale: sc, offsetX: ox, offsetY: oy)
             }

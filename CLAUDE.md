@@ -113,8 +113,8 @@ then Connect from the M1 (the offer is made on connect, and rechecked every
 - Never attach both `-M1` and `-Mac`: 0.12's updater would prefer `-M1`.
 - Versions are set in `host/build-app.sh` and
   `g4/Build PowerPC Display.command` (CFBundleShortVersionString and
-  CFBundleVersion). Published so far: up to v0.13 (check `gh api
-  repos/cbalcarek/powerpc-display/releases`); 0.14 is next. Bump both files
+  CFBundleVersion). Published so far: up to v0.14 (check `gh api
+  repos/cbalcarek/powerpc-display/releases`); 0.15 is next. Bump both files
   for every release: the updater only offers a newer version.
 - The updater counts pre-releases too (only drafts are skipped), so marking
   one pre-release doesn't keep it from installed copies.
@@ -156,28 +156,57 @@ then Connect from the M1 (the offer is made on connect, and rechecked every
   `./a.out audio` runs just the sound test; the full suite takes a few
   minutes.
 - `sh test/sim/run.sh` runs the PowerPC client against fake Tiger APIs and a
-  fake Mac: keyboard/mouse signing, sound playback, and the picture stream.
+  fake Mac: keyboard/mouse signing, sound playback, the picture stream, and
+  diagnostics (log lines, snapshot vs the encoder's model, benchmark).
 - Big-endian check: `powerpc-linux-gnu-gcc -static -mcpu=750` and `qemu-ppc -cpu 750`
   (both installed) run codec code as a G3 would.
 - Tiger's gcc 4.0 limits: C89-style declarations at the top of blocks, no
   `__sync` builtins (use `OSMemoryBarrier`), and it can run out of memory on
   big AltiVec files (that's why AltiVec lives in `g4yuv_altivec.c`).
 
-## Troubleshooting a live session
+## Troubleshooting a live session (0.15+: run tests yourself)
 
-Ask Colin to run this on the M1 after reproducing the problem. It saves the
-Mac app's log into the project folder, where it can be read through the
-device bridge (`~/mnt/g4display/m1-log.txt`):
+With Diagnostics on (the default; a switch in the Mac app's window), the Mac
+app keeps logs and runs tests in the project folder's `logs/`, which the
+device bridge can read and write (`~/mnt/g4display/logs/`):
+
+- `mac.log`: everything the Mac app logs, timestamped. Stats lines every ~2 s
+  while sending start with the PowerPC Mac's name: `“admin's iMac”: 24.0 fps …`.
+- `ppc-<name>.log` (e.g. `ppc-admin-s-imac.log`): the PowerPC Mac's own log
+  (PowerPC app 0.15+), sent over the connection while connected. It includes
+  its stats lines and, with sound playing, `sound: N packets, ran dry …`.
+- Run a test: write its name (and optionally part of a PowerPC Mac's name) to
+  `logs/run-test.txt` in the remote-devices shell, e.g.
+  `echo "scroll admin" > ~/mnt/g4display/logs/run-test.txt`
+  The app picks it up within 2 s and deletes it. `logs/test-status.txt` says
+  `running …`, then `done: <test> → results/<time>-<test>.txt`.
+  - `status`: versions, settings, each PowerPC Mac's state, recent log
+  - `scroll`: a page of text on that Mac's screen, scrolled at 120, 360 and
+    960 px/s for ~11 s each; per-phase averages from both Macs (fps, KB/s,
+    frame→screen, decode, GPU wait, upload) plus the raw lines. ~40 s
+  - `video`: an 854x480 moving picture for 20 s; which video quality the
+    link held. ~20 s
+  - `decode`: the PowerPC Mac's own benchmark (no network): decode ms for a
+    full screen of text and photo, 854x480 video at 4:2:2 and half
+    resolution, and full-screen drawing ms. It stops answering pings
+    meanwhile; the Mac allows that.
+  - `picture`: the PowerPC Mac's framebuffer (every 2nd pixel) compared with
+    what the Mac's encoder says it should hold; exact match expected. Writes
+    `-powerpc.png` and `-mac.png` beside the results (stage them to look).
+  - `sound`: a 440 Hz tone for 8 s, switching sound to that Mac for the test.
+  - `stop`: ends a running test.
+- Tests put windows on the PowerPC Mac's screen and briefly load both Macs:
+  ask Colin before running them while he's using it. `status` and reading
+  logs are always fine.
+- The device bridge can't delete files; the app removes `run-test.txt` itself.
+- Older PowerPC apps (before 0.15) don't send logs or answer `decode`/`picture`.
+
+Before 0.15, or if Diagnostics is off: ask Colin to run this on the M1 after
+reproducing the problem:
 
 ```
 log show --predicate 'subsystem == "local.ppcdisplay.host"' --last 15m > ~/Downloads/g4display/m1-log.txt
 ```
 
-While it's sending, the log has:
-- the Mac's stats every ~2 s (fps, KB/s, frame→screen, scroll copies…)
-- the PowerPC Mac's own stats every 5 s (`"admin's iMac" says: … decode …
-  GPU wait … upload …`, PowerPC app 0.13+)
-- `first click from …` when PowerPC input clicks arrive
-
-The PowerPC Mac's log (Performance › Open Log) also says how it saw the
-first click: `first click: polling sees …, app events see …`.
+The PowerPC Mac's own log is also in Performance › Open Log on it
+(`~/Library/Logs/PowerPC Display.log`).

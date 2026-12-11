@@ -31,7 +31,8 @@ void g4c_set_always_opengl(int on);           /* default off: Rage 128-class GPU
 int  g4c_always_opengl(void);
 void g4c_set_verbose(int on);                 /* performance stats every 5 s to stderr (the log) */
 int  g4c_verbose(void);
-void g4c_stats_text(char *buf, int n);        /* latest stats line ("Now: ..." or "Last session ...") */
+void g4c_stats_text(char *buf, int n);
+void g4c_set_log_path(const char *path);      /* the app's log file: your Mac can read it while connected */        /* latest stats line ("Now: ..." or "Last session ...") */
 
 /* keyboard and mouse (app): while g4c_input_active(), the other Mac is using
    them, so the app passes scroll-wheel events in and swallows key events

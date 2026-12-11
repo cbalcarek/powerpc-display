@@ -99,6 +99,11 @@ struct StatusView: View {
                     SwitchRow("Launch at login",
                               isOn: Binding(get: { model.launchAtLogin }, set: { controller.setLaunchAtLogin($0) }))
                 }
+                BoxDivider()
+                SwitchRow("Diagnostics for troubleshooting",
+                          caption: "Logs and test results in \((controller.diagnosticsFolder as NSString).abbreviatingWithTildeInPath)",
+                          isOn: Binding(get: { model.diagnostics }, set: { controller.setDiagnostics($0) }))
+                    .help("Keeps this Mac's and the PowerPC Macs' logs in that folder, and runs tests asked for in its run-test.txt. Turn it off if you don't need it.")
             }
 
             HStack {

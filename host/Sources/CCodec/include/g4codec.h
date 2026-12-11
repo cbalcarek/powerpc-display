@@ -55,9 +55,23 @@ enum {
     G4_MSG_INPUT_ON     = 18, /* host -> client: u8 1 = send me your keyboard and mouse
                                  while you show my screen, 0 = stop */
     G4_MSG_AUDIO        = 19, /* host -> client: a packet of sound (G4_AUDIO_*) */
-    G4_MSG_STATS        = 20  /* client -> host: its performance, ASCII, every 5 s
+    G4_MSG_STATS        = 20, /* client -> host: its performance, ASCII, every 5 s
                                  while showing (decode, GPU wait, upload ms...) */
+    /* diagnostics (0.15+, only with clients that set G4_HELLO_FLAG_DIAG) */
+    G4_MSG_LOG          = 21, /* client -> host: new lines of its log, UTF-8 (<= 16 KB) */
+    G4_MSG_DIAG         = 22, /* host -> client: u8 G4_DIAG_* op, then its arguments */
+    G4_MSG_SNAPSHOT     = 23  /* client -> host: what it holds (answer to G4_DIAG_SNAPSHOT):
+                                 u32 request id, u16 w, u16 h, u8 step, u8 bpp, u16 0,
+                                 then w*h pixels in wire format: the framebuffer
+                                 pixel at (x*step, y*step) for each x < w, y < h */
 };
+
+/* G4_MSG_DIAG ops */
+#define G4_DIAG_LOGS      1   /* + u8 on: send me your log (G4_MSG_LOG), or stop */
+#define G4_DIAG_SNAPSHOT  2   /* + u32 request id, u8 step: send G4_MSG_SNAPSHOT */
+#define G4_DIAG_BENCH     3   /* measure decoding and drawing here; results go to the log */
+#define G4_LOG_MAX        16384
+#define G4_SNAPSHOT_HDR   12
 
 /* G4_MSG_INPUT events, 8 bytes: kind, then fields (big-endian, rest zero).
    Key codes are Mac virtual key codes, the same from Tiger to today. */
@@ -131,6 +145,7 @@ enum {
 #define G4_HELLO_MAC_LEN    (G4_HELLO_V2_LEN + 6)
 #define G4_HELLO_FLAG_INPUT 0x20   /* client can send its keyboard and mouse (G4_MSG_INPUT) */
 #define G4_HELLO_FLAG_AUDIO 0x40   /* client can play sound (G4_MSG_AUDIO) */
+#define G4_HELLO_FLAG_DIAG  0x80   /* client understands G4_MSG_DIAG (0.15+) */
 
 /* tile cache: 32x32 tiles the client keeps so content it has seen before
    (menus closing, switching apps back, caret blink) costs 12 bytes */

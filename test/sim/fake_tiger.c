@@ -122,4 +122,8 @@ OSStatus AudioUnitInitialize(AudioUnit u){ return 0; } OSStatus AudioUnitUniniti
 OSStatus AudioOutputUnitStart(AudioUnit u){ frun=1; pthread_create(&fth,0,fake_out,0); fprintf(stderr,"FAKE: audio out %.0f Hz %u ch\n",ffmt.mSampleRate,(unsigned)ffmt.mChannelsPerFrame); return 0; }
 OSStatus AudioOutputUnitStop(AudioUnit u){ frun=0; pthread_join(fth,0); fprintf(stderr,"FAKE: played %ld samples, %ld non-silent\n",played_total,played_nonzero); return 0; }
 int client_main(int, char**);
-int main(int argc, char **argv){ tms(); g4c_set_app_mode(1); return client_main(argc, argv); }
+int main(int argc, char **argv){
+    tms(); g4c_set_app_mode(1);
+    if (getenv("LOGPATH") && freopen(getenv("LOGPATH"), "a", stderr)) { setvbuf(stderr, NULL, _IOLBF, 0); g4c_set_log_path(getenv("LOGPATH")); }
+    return client_main(argc, argv);
+}

@@ -11,6 +11,7 @@ func log(_ s: String) {
     let ts = String(format: "%.3f", Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 1000))
     print("[\(ts)] \(s)")
     logger.notice("\(s, privacy: .public)")
+    Diagnostics.shared.macLog(s)
 }
 
 /// Monotonic milliseconds.

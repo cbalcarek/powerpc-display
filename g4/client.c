@@ -76,6 +76,7 @@ static int  opt_test    = 0;   /* -t: no OpenGL, decode only, save PNG snapshots
 static volatile int quit_requested = 0;
 static int app_mode = 0;   /* set by the Tiger app (app.m) */
 static int opt_sleep_with_host = 1;
+static char log_path[1024];                /* the app's log file (its stderr), for G4_DIAG_LOGS */
 static char app_version[32];               /* set by the app: offered updates are compared with it */
 static char ready_version[32];             /* an update already downloaded this run */
 static g4c_update_fn update_hook = NULL;   /* sleep when the other Mac does */
@@ -316,7 +317,16 @@ typedef struct {
     /* sound from the other Mac */
     struct g4_audio *audio;
     float own_brightness;      /* this screen's brightness before the other Mac set it (<0: untouched) */
+    /* diagnostics (G4_MSG_DIAG): the other Mac reads our log while it's on */
+    int diag;
+    long log_off;              /* how much of the log file it has */
+    double last_logfwd;
+    unsigned snd_packets, snd_dry, snd_dropped;   /* sound counters at the last report */
 } session;
+
+static void diag_msg(session *s, const uint8_t *p, uint32_t len);
+static void draw(session *s);
+static void raw_draw(session *s);
 
 static int  update_offer(session *s, const uint8_t *p, uint32_t len);
 static void input_set(session *s, int on);
@@ -893,6 +903,9 @@ static int handle_message(session *s, int *need_draw, uint32_t *frame_to_ack)
     case G4_MSG_SLEEP:
         s->host_sleeping = 1;
         return -1;                  /* end the session; see sleep_with_host() */
+    case G4_MSG_DIAG:
+        diag_msg(s, s->msg, len);
+        break;
     case G4_MSG_PING:
         s->got_ping = 1;
         if (len >= 4 && send_u32_msg(s->fd, G4_MSG_PONG, g4_get32(s->msg))) return -1;
@@ -901,6 +914,239 @@ static int handle_message(session *s, int *need_draw, uint32_t *frame_to_ack)
         break;   /* unknown: ignore (payload already consumed) */
     }
     return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* diagnostics, for troubleshooting from the other Mac (G4_MSG_DIAG)   */
+
+/* Send the log lines the other Mac doesn't have yet (whole lines only).
+   backlog: just switched on, so start with the last few KB for context. */
+static void log_forward(session *s, int backlog)
+{
+    uint8_t m[G4_HDR_SIZE + G4_LOG_MAX];
+    char *buf = (char *)m + G4_HDR_SIZE;
+    FILE *f;
+    long end, want;
+    size_t n, start = 0, use;
+
+    if (!log_path[0]) return;
+    fflush(stderr);
+    f = fopen(log_path, "rb");
+    if (!f) return;
+    fseek(f, 0, SEEK_END);
+    end = ftell(f);
+    if (backlog) s->log_off = end > 8192 ? end - 8192 : 0;
+    if (end < s->log_off) s->log_off = 0;            /* the log was started again */
+    want = end - s->log_off;
+    if (want > G4_LOG_MAX) want = G4_LOG_MAX;
+    if (want <= 0 || fseek(f, s->log_off, SEEK_SET)) { fclose(f); return; }
+    n = fread(buf, 1, (size_t)want, f);
+    fclose(f);
+    if (backlog && s->log_off > 0) {                 /* skip the partial first line */
+        while (start < n && buf[start] != '\n') start++;
+        if (start < n) start++;
+    }
+    use = n;
+    while (use > start && buf[use - 1] != '\n') use--;   /* whole lines only */
+    if (use == start && n == (size_t)G4_LOG_MAX) use = n;  /* one huge line: send it anyway */
+    s->log_off += (long)use;
+    if (use <= start) return;
+    if (start) memmove(buf, buf + start, use - start);
+    g4_put_header(m, G4_MSG_LOG, (uint32_t)(use - start));
+    write_full(s->fd, m, G4_HDR_SIZE + (use - start));
+}
+
+/* what we hold, every step-th pixel, so the other Mac can compare it with
+   what it believes we hold */
+static void diag_snapshot(session *s, uint32_t id, int step)
+{
+    int w, h, x, y, bpp = s->bpp;
+    size_t n;
+    uint8_t *m, *d;
+    if (step < 1) step = 1;
+    while (step < 16 && (size_t)(s->W / step) * (size_t)(s->H / step) * (size_t)bpp > (3u << 20)) step *= 2;
+    w = s->W / step; h = s->H / step;
+    n = G4_SNAPSHOT_HDR + (size_t)w * h * bpp;
+    m = (uint8_t *)malloc(G4_HDR_SIZE + n);
+    if (!m) { fprintf(stderr, "diagnostics: no memory for a snapshot\n"); return; }
+    g4_put_header(m, G4_MSG_SNAPSHOT, (uint32_t)n);
+    g4_put32(m + G4_HDR_SIZE, id);
+    g4_put16(m + G4_HDR_SIZE + 4, (uint32_t)w);
+    g4_put16(m + G4_HDR_SIZE + 6, (uint32_t)h);
+    m[G4_HDR_SIZE + 8] = (uint8_t)step;
+    m[G4_HDR_SIZE + 9] = (uint8_t)bpp;
+    m[G4_HDR_SIZE + 10] = m[G4_HDR_SIZE + 11] = 0;
+    d = m + G4_HDR_SIZE + G4_SNAPSHOT_HDR;
+    for (y = 0; y < h; y++) {
+        const uint8_t *row = s->fb + (size_t)y * step * s->W * bpp;
+        if (step == 1) { memcpy(d, row, (size_t)w * bpp); d += (size_t)w * bpp; continue; }
+        for (x = 0; x < w; x++, d += bpp) memcpy(d, row + (size_t)x * step * bpp, (size_t)bpp);
+    }
+    write_full(s->fd, m, G4_HDR_SIZE + n);
+    free(m);
+}
+
+/* test pictures for the benchmark, BGRA like a screen capture */
+static uint32_t bench_rand(uint32_t *st) { *st = *st * 1664525u + 1013904223u; return *st >> 8; }
+
+static void bench_fill(uint8_t *img, int W, int H, int kind, int frame)
+{
+    int x, y;
+    uint32_t r = 12345u + (uint32_t)frame * 7919u;
+    if (kind == 0) {                       /* text: dark words on white lines */
+        for (y = 0; y < H; y++) {
+            uint8_t *p = img + (size_t)y * W * 4;
+            int ly = y % 18, inline_ = ly >= 4 && ly < 15;
+            for (x = 0; x < W; x++, p += 4) {
+                int word = ((x / 7) * 13 + (y / 18) * 7) % 11 < 8;
+                int dark = inline_ && word && (bench_rand(&r) & 3) == 0;
+                p[0] = p[1] = p[2] = dark ? 20 : 255; p[3] = 255;
+            }
+        }
+    } else if (kind == 1) {                /* photo: smooth colour with a little grain */
+        for (y = 0; y < H; y++) {
+            uint8_t *p = img + (size_t)y * W * 4;
+            for (x = 0; x < W; x++, p += 4) {
+                int g = (int)(bench_rand(&r) & 7);
+                p[0] = (uint8_t)((x * 255 / W + g) & 255);
+                p[1] = (uint8_t)((y * 255 / H + g) & 255);
+                p[2] = (uint8_t)(((x + y) * 127 / (W + H) + 64 + g) & 255);
+                p[3] = 255;
+            }
+        }
+    } else {                               /* video: a moving 854x480 picture on grey */
+        int vw = W < 854 ? W : 854, vh = H < 480 ? H : 480;
+        int x0 = (W - vw) / 2, y0 = (H - vh) / 2;
+        if (frame == 0) for (y = 0; y < H; y++) memset(img + (size_t)y * W * 4, 128, (size_t)W * 4);
+        for (y = 0; y < vh; y++) {
+            uint8_t *p = img + ((size_t)(y + y0) * W + x0) * 4;
+            for (x = 0; x < vw; x++, p += 4) {
+                int g = (int)(bench_rand(&r) & 31);
+                p[0] = (uint8_t)(((x + frame * 9) & 255) ^ g);
+                p[1] = (uint8_t)(((y + frame * 5) & 255) ^ g);
+                p[2] = (uint8_t)((((x + y) / 2 + frame * 3) & 255) ^ g);
+                p[3] = 255;
+            }
+        }
+    }
+}
+
+/* How fast this Mac decodes and draws, without the network: test pictures
+   are made and encoded here, then decoded (timed) into a scratch copy of
+   the screen; drawing is timed by redrawing the whole screen. Blocks the
+   session for a few seconds (the other Mac expects that). */
+static void diag_bench(session *s)
+{
+    int W = s->W, H = s->H, kind, i, mode;
+    g4_encoder *e = g4enc_create(W, H, s->depth);
+    uint8_t *img = (uint8_t *)malloc((size_t)W * H * 4);
+    uint8_t *fb2 = (uint8_t *)malloc(s->fbsize);
+    g4_decoder d;
+    const uint8_t *out;
+    size_t sz;
+    uint32_t fid = 0;
+    double t0, ms;
+    static const char *names[] = { "text", "photo" };
+
+    memset(&d, 0, sizeof d);
+    if (!e || !img || !fb2 || g4dec_init(&d, fb2, W, H, s->depth)) {
+        fprintf(stderr, "benchmark: not enough memory\n");
+        if (e) g4enc_destroy(e);
+        free(img); free(fb2);
+        return;
+    }
+    fprintf(stderr, "benchmark: %dx%d, %d-bit, AltiVec %s\n", W, H, s->depth,
+            g4_yuv_simd_available() && mach.altivec ? "on" : "off");
+    g4enc_set_palette(e, 1);
+    /* whole screens of text and of photo, sent as a new connection would */
+    for (kind = 0; kind < 2; kind++) {
+        g4_enc_stats fst;
+        bench_fill(img, W, H, kind, 0);
+        g4enc_ingest_bgra(e, img, (size_t)W * 4);
+        g4enc_force_full(e);
+        sz = g4enc_encode(e, ++fid, &out, &fst);
+        if (!sz) continue;
+        t0 = now_ms();
+        for (i = 0; i < 3; i++) g4dec_frame(&d, out + G4_HDR_SIZE, sz - G4_HDR_SIZE, &fid);
+        ms = (now_ms() - t0) / 3;
+        fprintf(stderr, "benchmark: full screen of %s: %.0f KB, decode %.1f ms\n", names[kind], sz / 1024.0, ms);
+    }
+    /* video: 4:2:2 at full and at half resolution (32-bit only) */
+    for (mode = 0; s->depth == 32 && mode < 2; mode++) {
+        double total = 0, bytes = 0;
+        int nvid = 0;
+        g4enc_set_yuv(e, 1);
+        g4enc_set_yuv_half(e, mode);
+        for (i = 0; i < 24; i++) {
+            g4_enc_stats st;
+            memset(&st, 0, sizeof st);
+            bench_fill(img, W, H, 2, i);
+            g4enc_set_time(e, (uint32_t)(1000 + i * 33));
+            g4enc_ingest_bgra(e, img, (size_t)W * 4);
+            sz = g4enc_encode(e, ++fid, &out, &st);
+            if (!sz) continue;
+            t0 = now_ms();
+            g4dec_frame(&d, out + G4_HDR_SIZE, sz - G4_HDR_SIZE, &fid);
+            if (st.yuvs > 0) { total += now_ms() - t0; bytes += sz; nvid++; }
+        }
+        if (nvid) fprintf(stderr, "benchmark: %dx%d video (%s): %.0f KB/frame, decode %.1f ms/frame (%d frames)\n",
+                          W < 854 ? W : 854, H < 480 ? H : 480, mode ? "half resolution" : "4:2:2",
+                          bytes / nvid / 1024.0, total / nvid, nvid);
+        else fprintf(stderr, "benchmark: video (%s): the encoder didn't use video mode\n", mode ? "half" : "4:2:2");
+    }
+    g4enc_destroy(e);
+    g4dec_free(&d);
+    free(img); free(fb2);
+
+    /* drawing the whole screen, the way pictures reach it now */
+    if (s->render) {
+        double up = s->stat_upload_ms, wt = s->stat_wait_ms, fl = s->stat_flush_ms, kb = s->stat_upload_kb;
+        unsigned dr = s->stat_draws;
+        t0 = now_ms();
+        for (i = 0; i < 5; i++) {
+            s->dec.dirty_y0 = 0; s->dec.dirty_y1 = s->H;
+            mark_rows(s, 0, s->H);
+            if (s->render == 1) draw(s); else raw_draw(s);
+        }
+        if (s->render == 1) glFinish();
+        ms = (now_ms() - t0) / 5;
+        fprintf(stderr, "benchmark: drawing the whole screen (%s): %.1f ms (%.0f MB/s)\n",
+                s->render == 2 ? "direct to screen" : "OpenGL", ms,
+                ms > 0 ? (double)s->fbsize / (1024.0 * 1024.0) / (ms / 1000.0) : 0.0);
+        s->stat_upload_ms = up; s->stat_wait_ms = wt; s->stat_flush_ms = fl; s->stat_upload_kb = kb; s->stat_draws = dr;
+    }
+    fprintf(stderr, "benchmark: done\n");
+    s->last_rx = now_ms();                 /* we weren't listening meanwhile */
+}
+
+static void diag_msg(session *s, const uint8_t *p, uint32_t len)
+{
+    if (len < 1) return;
+    switch (p[0]) {
+    case G4_DIAG_LOGS:
+        if (len >= 2) {
+            int on = p[1] != 0;
+            if (on && !s->diag) {
+                s->diag = 1;
+                fprintf(stderr, "diagnostics on: your Mac gets this log while connected\n");
+                log_forward(s, 1);
+                s->last_logfwd = now_ms();
+            } else if (!on && s->diag) {
+                log_forward(s, 0);
+                s->diag = 0;
+            }
+        }
+        break;
+    case G4_DIAG_SNAPSHOT:
+        if (len >= 6) diag_snapshot(s, g4_get32(p + 1), p[5]);
+        break;
+    case G4_DIAG_BENCH:
+        diag_bench(s);
+        if (s->diag) { log_forward(s, 0); s->last_logfwd = now_ms(); }
+        break;
+    default:
+        break;
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1317,6 +1563,8 @@ struct g4_audio {
     volatile unsigned wr, rd;              /* frames, free running; wr: engine thread, rd: audio thread */
     volatile int priming;                  /* audio thread: wait for `target` frames */
     unsigned target, high;
+    volatile unsigned dry;                 /* times the buffer ran dry (audio thread) */
+    unsigned packets, dropped;             /* packets played / dropped (buffer too full) */
     int16_t pcm[G4_AUDIO_MAX_FRAMES * 2];
 };
 
@@ -1339,7 +1587,7 @@ static OSStatus audio_render(void *ref, AudioUnitRenderActionFlags *flags, const
         }
         OSMemoryBarrier();
         a->rd += n;
-        if (n < frames) a->priming = 1;     /* ran dry: buffer up again */
+        if (n < frames) { a->priming = 1; a->dry++; }   /* ran dry: buffer up again */
     }
     if (n < frames) memset(out + n * ch, 0, (frames - n) * ch * sizeof(int16_t));
     return noErr;
@@ -1421,7 +1669,8 @@ static void audio_packet(session *s, const uint8_t *p, uint32_t len)
     }
     OSMemoryBarrier();
     avail = a->wr - a->rd;
-    if (avail + (unsigned)frames > a->high || avail + (unsigned)frames > AUDIO_RING_FRAMES) return;
+    if (avail + (unsigned)frames > a->high || avail + (unsigned)frames > AUDIO_RING_FRAMES) { a->dropped++; return; }
+    a->packets++;
     for (i = 0; i < (unsigned)frames; i++) {
         unsigned w = (a->wr + i) & (AUDIO_RING_FRAMES - 1);
         a->ring[w * 2] = a->pcm[i * ch];
@@ -1484,7 +1733,7 @@ static void run_session(int fd)
     /* 4:2:2 video regions: decoded on the CPU into the normal framebuffer,
        so every drawing path supports them (32-bit only) */
     hello[G4_HDR_SIZE + 11] = (uint8_t)((s.depth == 32 ? G4_HELLO_FLAG_YUV | G4_HELLO_FLAG_YUVH : 0) | G4_HELLO_FLAG_AUTH | G4_HELLO_FLAG_PAL |
-                                        G4_HELLO_FLAG_AUDIO | (app_mode && !opt_test ? G4_HELLO_FLAG_INPUT : 0) |
+                                        G4_HELLO_FLAG_AUDIO | G4_HELLO_FLAG_DIAG | (app_mode && !opt_test ? G4_HELLO_FLAG_INPUT : 0) |
                                         (hello_len == G4_HELLO_MAC_LEN ? G4_HELLO_FLAG_SLEEP : 0));
     memcpy(hello + G4_HDR_SIZE + 16, my_id, G4_ID_BYTES);
     memcpy(hello + G4_HDR_SIZE + 32, nonce, G4_NONCE_BYTES);
@@ -1654,6 +1903,11 @@ static void run_session(int fd)
                 UpdateSystemActivity(UsrActivity);
             }
 
+            if (s.diag && now_ms() - s.last_logfwd > 1000) {   /* our new log lines to the other Mac */
+                s.last_logfwd = now_ms();
+                log_forward(&s, 0);
+            }
+
             if (now_ms() - s.stat_t0 > 5000) {
                 double secs = (now_ms() - s.stat_t0) / 1000.0;
                 char line[300];
@@ -1672,6 +1926,14 @@ static void run_session(int fd)
                     g4_put_header(m, G4_MSG_STATS, (uint32_t)ln);
                     memcpy(m + G4_HDR_SIZE, line, ln);
                     write_full(s.fd, m, G4_HDR_SIZE + ln);
+                }
+                if (s.diag && s.audio && s.audio->running) {
+                    struct g4_audio *au = s.audio;
+                    unsigned dry = au->dry;
+                    fprintf(stderr, "sound: %u packets, ran dry %u times, dropped %u, %.0f ms buffered\n",
+                            au->packets - s.snd_packets, dry - s.snd_dry, au->dropped - s.snd_dropped,
+                            (au->wr - au->rd) * 1000.0 / (au->rate ? au->rate : 48000));
+                    s.snd_packets = au->packets; s.snd_dry = dry; s.snd_dropped = au->dropped;
                 }
                 s.stat_t0 = now_ms(); s.stat_frames = s.stat_draws = 0;
                 s.stat_bytes = s.stat_decode_ms = 0;
@@ -1719,6 +1981,7 @@ static double bonjour_reg_ms = 0, bonjour_next_check = 0;
 static int bonjour_retried = 0, bonjour_stuck = 0;
 
 void g4c_set_status_hook(g4c_status_fn fn) { status_hook = fn; }
+void g4c_set_log_path(const char *path) { snprintf(log_path, sizeof log_path, "%s", path ? path : ""); }
 void g4c_set_depth(int depth) { opt_depth = (depth == 16 || depth == 32) ? depth : 0; }
 void g4c_set_paused(int paused) { g_paused = paused; }
 int  g4c_is_paused(void) { return g_paused; }

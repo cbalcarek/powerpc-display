@@ -59,6 +59,35 @@ int main(int argc,char**argv){
     int pong=0,ack=0; double t0=now();
     while((!pong||!ack)&&now()-t0<5000){ if(readmsg(fd,&type,b,&n))break; if(type==G4_MSG_PONG)pong=1; if(type==G4_MSG_ACK&&g4_get32(b)==1)ack=1; }
     printf("SIM: PONG %s, frame ACK %s\n",pong?"yes":"NO",ack?"yes":"NO");
+    if(getenv("DIAG")){ /* diagnostics: logs, a snapshot checked against our model, a benchmark */
+        uint8_t on[2]={G4_DIAG_LOGS,1}, rq[6]={G4_DIAG_SNAPSHOT,0,0,0,9,2}, bench[1]={G4_DIAG_BENCH};
+        static uint8_t big[8<<20]; static char logtxt[1<<20]; size_t lt=0; int snaps=0,done=0,match=-1,id;
+        msg(fd,G4_MSG_DIAG,on,2);
+        for(id=2;id<12;id++){ /* some frames first, so the picture isn't trivial */
+            int k; for(k=0;k<W*30*4;k++) bgra[(size_t)(id%(H/30))*W*30*4+k]^=(uint8_t)(0x31*id);
+            g4enc_ingest_bgra(e,bgra,W*4); len=g4enc_encode(e,(uint32_t)id,&out,&st); if(len) write(fd,out,len);
+        }
+        /* what the client should hold now, every 2nd pixel */
+        int bpp=depth==16?2:4, sw=W/2, sh=H/2, x, y; uint8_t*expect=malloc((size_t)sw*sh*bpp); const uint8_t*mod=g4enc_model(e);
+        for(y=0;y<sh;y++)for(x=0;x<sw;x++) memcpy(expect+((size_t)y*sw+x)*bpp, mod+((size_t)y*2*W+x*2)*bpp, bpp);
+        msg(fd,G4_MSG_DIAG,rq,6); msg(fd,G4_MSG_DIAG,bench,1);
+        t0=now();
+        while(now()-t0<60000 && !(snaps && done)){
+            if(readmsg(fd,&type,big,&n)) break;
+            if(type==G4_MSG_PING||type==G4_MSG_PONG) continue;
+            if(type==G4_MSG_LOG){ if(lt+n<sizeof logtxt){memcpy(logtxt+lt,big,n);lt+=n;logtxt[lt]=0;} if(strstr(logtxt,"benchmark: done"))done=1; }
+            if(type==G4_MSG_SNAPSHOT){ snaps++; int w=g4_get16(big+4),h=g4_get16(big+6),stp=big[8],bp=big[9];
+                printf("SIM: snapshot id %u, %dx%d, step %d, %d bytes/pixel\n",g4_get32(big),w,h,stp,bp);
+                match = (w==sw&&h==sh&&bp==bpp&&n==G4_SNAPSHOT_HDR+(uint32_t)(w*h*bp)) ? memcmp(big+G4_SNAPSHOT_HDR,expect,(size_t)w*h*bp)==0 : 0; }
+        }
+        printf("SIM: snapshot matches the model: %s\n", match==1?"yes":"NO");
+        { char*l=strtok(logtxt,"\n"); while(l){ if(strstr(l,"benchmark")||strstr(l,"diagnostics")) printf("SIM: log> %s\n",l); l=strtok(0,"\n"); } }
+        printf("SIM: benchmark finished: %s\n", done?"yes":"NO");
+        ping[3]++; msg(fd,G4_MSG_PING,ping,4); /* still alive after the benchmark? */
+        int pong2=0; t0=now(); while(now()-t0<3000){ if(readmsg(fd,&type,big,&n))break; if(type==G4_MSG_PONG){pong2=1;break;} }
+        printf("SIM: still answering after the benchmark: %s\n", pong2?"yes":"NO");
+        return (match==1&&done&&pong2)?0:1;
+    }
     if(getenv("STREAM")){ /* 12 s of frames (~20/s) and pings, then silence */
         uint32_t id=1; double ts=now(), lp=0; int k;
         fcntl(fd,F_SETFL,O_NONBLOCK);

@@ -129,6 +129,8 @@ final class AppModel: ObservableObject {
     /// take the PowerPC Macs' keyboards and mice, and whether macOS allows it (Accessibility)
     @Published var useInput = true
     @Published var inputAllowed = true
+    /// logs and test results in the project folder, for troubleshooting (0.15)
+    @Published var diagnostics = true
 
     init(fps: Int) { self.fps = fps }
 
@@ -191,6 +193,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         model.headless = hosts.isHeadless
         model.useInput = hosts.useInput
         model.inputAllowed = Host.canPostEvents
+        model.diagnostics = Diagnostics.shared.enabled
         hosts.onHeadlessChange = { [weak self] in
             guard let self else { return }
             self.model.headless = self.hosts.isHeadless
@@ -232,6 +235,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             self.menuBar?.updateIcon()
         }
 
+        Diagnostics.shared.start(group: hosts)
         showWindow()
         if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
         // notice when Accessibility is allowed in System Settings
@@ -337,6 +341,16 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
         hosts.setEnabled(on, for: peer.host)
     }
+
+    /// Logs and the test runner (each PowerPC Mac follows within a second).
+    func setDiagnostics(_ on: Bool) {
+        if !on { log("diagnostics off") }
+        Diagnostics.shared.enabled = on
+        model.diagnostics = on
+        if on { log("diagnostics on") }
+    }
+
+    var diagnosticsFolder: String { Diagnostics.shared.dir.path }
 
     func setUseInput(_ on: Bool) {
         hosts.setUseInput(on)

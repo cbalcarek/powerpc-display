@@ -700,7 +700,10 @@ static void open_log_file(void)
     snprintf(path, sizeof path, "%s/Library/Logs/PowerPC Display.log", home);
     snprintf(old, sizeof old, "%s.old", path);
     rename(path, old);
-    if (freopen(path, "a", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
+    if (freopen(path, "a", stderr)) {
+        setvbuf(stderr, NULL, _IOLBF, 0);
+        g4c_set_log_path(path);
+    }
     {
         time_t t = time(NULL);
         fprintf(stderr, "--- PowerPC Display started %s", ctime(&t));

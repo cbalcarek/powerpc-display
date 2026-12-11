@@ -416,6 +416,34 @@ normal and the PowerPC Macs stay on.) Turn the whole thing off on the PowerPC Ma
 - PowerPC Mac: `~/Library/Logs/PowerPC Display.log` (previous run in
   `.log.old`); open it with Console.app on Tiger.
 
+### Diagnostics (0.15+)
+
+With **Diagnostics for troubleshooting** on (in the window's General
+settings; on by default), the Mac app also keeps both sides' logs in one
+folder: `logs/` in the project folder (or `~/Library/Logs/PowerPC Display/`):
+`mac.log`, and `ppc-<name>.log` for each PowerPC Mac with 0.15 or later,
+which sends its log lines while connected. The first time, macOS may ask
+whether PowerPC Display may use the Downloads folder: allow it.
+
+It can also run tests on request, so problems can be measured without
+anyone at the keyboard: write a test name into `logs/run-test.txt` and the
+results appear in `logs/results/` within a minute.
+
+| Test | What it does |
+| --- | --- |
+| `status` | versions, settings, each PowerPC Mac's state |
+| `scroll` | scrolls a page of text on the PowerPC Mac's screen at three speeds; frame rates and timings from both Macs |
+| `video` | plays a moving picture for 20 s; which video quality the connection holds |
+| `decode` | the PowerPC Mac times its own decoding and drawing (no network) |
+| `picture` | checks the PowerPC Mac shows exactly what was sent, pixel by pixel |
+| `sound` | plays a tone through it for 8 s |
+| `stop` | ends a running test |
+
+Add part of a PowerPC Mac's name to pick one (`scroll admin`); otherwise
+the first connected one is used. Tests put a window on that Mac's screen
+for up to a minute. Turning Diagnostics off stops all of this; with it on,
+the cost is a file check every 2 seconds and a few log lines a minute.
+
 ## Rebuilding both apps (after changing the code)
 
 1. On the Apple Silicon Mac, double-click **Rebuild Both Apps.command**. It

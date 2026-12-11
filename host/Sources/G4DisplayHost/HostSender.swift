@@ -50,7 +50,7 @@ extension Host {
         t.schedule(deadline: .now() + 1, repeating: 1, leeway: .milliseconds(100))
         t.setEventHandler { [weak self] in
             guard let self, self.fd >= 0 else { return }
-            if nowMs() - self.lastHeard > 4000 {
+            if nowMs() - self.lastHeard > 4000 && nowMs() > self.quietOKUntil {
                 log("the PowerPC Mac stopped responding; disconnecting")
                 shutdown(self.fd, SHUT_RDWR)
                 return
@@ -62,6 +62,7 @@ extension Host {
             }
             self.refreshInputOn()                     // e.g. Accessibility was just allowed
             self.refreshAudioOn()
+            self.refreshDiag()
             self.pingSeq &+= 1
             var p = [UInt8](repeating: 0, count: 4)
             put32(&p, 0, self.pingSeq)
@@ -208,11 +209,9 @@ extension Host {
         }
         if videoLevel != old {
             applyVideoLevel()
-            if cfg.verbose {
-                log(String(format: "video quality: %@ (%.0f KB/s, link carries ~%.0f KB/s)",
-                           ["sharp (lossless)", "smooth (4:2:2)", "half resolution"][effectiveVideoLevel] as NSString,
-                           rate / 1024, linkRate / 1024))
-            }
+            log("“\(peerName)”: " + String(format: "video quality: %@ (%.0f KB/s, link carries ~%.0f KB/s)",
+                       ["sharp (lossless)", "smooth (4:2:2)", "half resolution"][effectiveVideoLevel] as NSString,
+                       rate / 1024, linkRate / 1024))
         }
     }
 
@@ -231,7 +230,7 @@ extension Host {
         DispatchQueue.main.async { self.onStats?(snap) }
         // logged whenever it's sending (readable later with `log show`, for troubleshooting)
         if cfg.verbose || statFrames > 0 {
-            log(String(format: "%.1f fps  %.0f KB/s  (%.1fx)  frame→screen %.1f ms  waits %d  scroll copies %d  cache hits %d  palette rects %d  video rects %d  sharpened tiles %d  video %@",
+            log("“\(peerName)”: " + String(format: "%.1f fps  %.0f KB/s  (%.1fx)  frame→screen %.1f ms  waits %d  scroll copies %d  cache hits %d  palette rects %d  video rects %d  sharpened tiles %d  video %@",
                        snap.fps, snap.kbps, snap.compression, snap.latencyMs, statBlocked, statCopies, statHits, statPal, statYuv, statRefresh,
                        (snap.videoQuality ?? "none") as NSString))
         }
@@ -247,7 +246,7 @@ extension Host {
         var payload = [UInt8](repeating: 0, count: 64)
         while readAll(sock, &hdr, 8) {
             let len = Int(be32(hdr, 4))
-            if len > 1 << 20 { break }
+            if len > 4 << 20 { break }            // (snapshots are up to ~3 MB)
             if len > payload.count { payload = [UInt8](repeating: 0, count: len) }
             if len > 0, !readAll(sock, &payload, len) { break }
             let type = Int(hdr[0])
@@ -267,6 +266,11 @@ extension Host {
                 let text = String(decoding: payload[0..<len], as: UTF8.self)
                 log("“\(peerName)” says: \(text)")
                 DispatchQueue.main.async { self.onPeerStats?(text) }
+            } else if type == Int(G4_MSG_LOG), len > 0, len <= Int(G4_LOG_MAX) {
+                Diagnostics.shared.peerLog(peerName, String(decoding: payload[0..<len], as: UTF8.self))
+            } else if type == Int(G4_MSG_SNAPSHOT), len >= Int(G4_SNAPSHOT_HDR) {
+                let snap = Array(payload[0..<len])
+                encQ.async { self.snapshotArrived(snap) }
             }
         }
     }
