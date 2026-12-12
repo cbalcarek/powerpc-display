@@ -23,6 +23,15 @@
 
 static int fd = -1;
 static uint8_t *screen;
+long rx_test_draws, rx_test_bad_rows;     /* rx_core.c checks the screen after each draw */
+double rx_test_bytes;                     /* ...and counts what it copied to it */
+static void report_screen(void)
+{
+    if (rx_test_draws || rx_test_bytes > 0) {
+        fprintf(stderr, "FAKE: copied %.0f KB to the screen\n", rx_test_bytes / 1024);
+        fprintf(stderr, "FAKE: %ld draws, screen rows not matching: %ld\n", rx_test_draws, rx_test_bad_rows);
+    }
+}
 static int SW = 1024, SH = 768, SD = 16;
 static double t0;
 static int asked = 0;
@@ -60,7 +69,7 @@ int plat_recv(uint8_t *p, size_t cap)
 int plat_screen_info(int *w, int *h, int *d, int *mm) { *w = SW; *h = SH; *d = SD; *mm = 0; return 0; }
 int plat_screen_take(rx_screen *s)
 {
-    if (!screen) screen = calloc((size_t)SW * SH, (size_t)SD / 8);
+    if (!screen) { screen = calloc((size_t)SW * SH, (size_t)SD / 8); atexit(report_screen); }
     s->base = screen; s->rowbytes = (long)SW * SD / 8; s->width = SW; s->height = SH; s->depth = SD;
     fprintf(stderr, "FAKE: took the screen %dx%d %d-bit\n", SW, SH, SD);
     return 0;

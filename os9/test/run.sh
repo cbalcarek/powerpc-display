@@ -12,7 +12,7 @@ mkdir -p "$OUT"
 cp -R $SIM/fixture/home "$OUT/home"
 cp $SIM/fixture/hostsim.key "$OUT/"
 CODEC="$C/g4codec.c $C/g4auth.c $C/g4nacl.c $C/g4yuv_altivec.c"
-gcc -O1 -g -Wall -Wno-unused-parameter -I$C/include -I.. -o "$OUT/rx" rx_test_plat.c ../rx_core.c $CODEC -lm
+gcc -O1 -g -Wall -Wno-unused-parameter -DRX_TEST -I$C/include -I.. -o "$OUT/rx" rx_test_plat.c ../rx_core.c $CODEC -lm
 gcc -O1 -w -I$C/include -o "$OUT/fake_mac_input" $SIM/fake_mac_input.c $CODEC -lm
 gcc -O1 -w -I$C/include -o "$OUT/fake_mac_stream" $SIM/fake_mac_stream.c $CODEC -lm
 cd "$OUT"
@@ -32,6 +32,24 @@ sleep 0.3
 if STREAM=1 timeout 20 ./fake_mac_stream known > mac2.log; then echo "ok"; else echo "FAILED"; fail=1; fi
 wait || true
 grep "PONG" mac2.log || true
+grep "FAKE: .* draws" rx2.log || { echo "no drawing happened"; fail=1; }
+grep -q "screen rows not matching: 0$" rx2.log || { echo "SCREEN DOESN'T MATCH"; fail=1; }
+
+echo "== picture stream (16-bit, like a Twentieth Anniversary Mac) =="
+NOKEYS=1 DEPTH=16 W=800 H=600 HOME=$PWD/home timeout 22 ./rx > rx3.log 2>&1 &
+sleep 0.3
+if STREAM=1 timeout 20 ./fake_mac_stream known > mac3.log; then echo "ok"; else echo "FAILED"; fail=1; fi
+wait || true
+grep "FAKE: .* draws" rx3.log || { echo "no drawing happened"; fail=1; }
+grep -q "screen rows not matching: 0$" rx3.log || { echo "SCREEN DOESN'T MATCH"; fail=1; }
+
+echo "== small changes, like typing (16-bit, 800x600): only the changed columns are copied =="
+NOKEYS=1 DEPTH=16 W=800 H=600 HOME=$PWD/home timeout 22 ./rx > rx4.log 2>&1 &
+sleep 0.3
+if SMALL=1 STREAM=1 timeout 20 ./fake_mac_stream known > mac4.log; then echo "ok"; else echo "FAILED"; fail=1; fi
+wait || true
+grep "FAKE: copied" rx4.log
+grep -q "screen rows not matching: 0$" rx4.log || { echo "SCREEN DOESN'T MATCH"; fail=1; }
 
 [ $fail = 0 ] && echo "ALL OS 9 CORE SIMULATIONS PASSED" || echo "Logs: $OUT"
 exit $fail

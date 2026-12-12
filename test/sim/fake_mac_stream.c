@@ -92,7 +92,10 @@ int main(int argc,char**argv){
         uint32_t id=1; double ts=now(), lp=0; int k;
         fcntl(fd,F_SETFL,O_NONBLOCK);
         while(now()-ts<12000){
-            for(k=0;k<W*40*4;k++) bgra[(size_t)(id%(H/40))*W*40*4+k]^=0x5a;
+            if(getenv("SMALL")){ /* like typing and buttons: a few small areas change */
+                int r2,y2,x2; for(r2=0;r2<3;r2++){ int rx=(int)((id*137+r2*311)%(unsigned)(W-120)), ry=(int)((id*71+r2*193)%(unsigned)(H-24));
+                    for(y2=ry;y2<ry+20;y2++) for(x2=rx;x2<rx+110;x2++) bgra[((size_t)y2*W+x2)*4+(id%3)]^=0x5a; } }
+            else for(k=0;k<W*40*4;k++) bgra[(size_t)(id%(H/40))*W*40*4+k]^=0x5a;
             g4enc_ingest_bgra(e,bgra,W*4); len=g4enc_encode(e,++id,&out,&st);
             fcntl(fd,F_SETFL,0); if(len) write(fd,out,len);
             if(now()-lp>1000){ping[3]++; msg(fd,G4_MSG_PING,ping,4); lp=now();}

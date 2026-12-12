@@ -299,24 +299,62 @@ static void set_cursor_shape(rx *r, const uint8_t *p, uint32_t len)
     r->cursor_dirty = 1;
 }
 
-static void copy_rows(rx *r, int y0, int y1)
+/* Copying to the screen is most of the drawing time on a slow Mac (every
+   byte crosses its bus to video memory), so: only the columns that changed,
+   8 bytes at a time through the floating-point registers when both sides
+   are 8-byte aligned (the classic way to fill VRAM fast on a 603/604; FP
+   loads and stores move the bits unchanged), plain memcpy otherwise. */
+static void copy8(uint8_t *dst, const uint8_t *src, size_t n)
 {
-    size_t rowb = (size_t)r->W * r->bpp;
+    volatile double *d = (volatile double *)(void *)dst;   /* volatile: keep the stores */
+    const double *s = (const double *)(const void *)src;
+    size_t k = n >> 3;
+    while (k >= 4) {                                        /* four loads, then four stores */
+        double a = s[0], b = s[1], c = s[2], e = s[3];
+        d[0] = a; d[1] = b; d[2] = c; d[3] = e;
+        d += 4; s += 4; k -= 4;
+    }
+    while (k--) *d++ = *s++;
+}
+
+static void copy_area(rx *r, int x0, int x1, int y0, int y1)
+{
+    size_t rowb = (size_t)r->W * r->bpp, b0, b1;
     int y;
     if (y0 < 0) y0 = 0;
     if (y1 > r->H) y1 = r->H;
-    for (y = y0; y < y1; y++)
-        memcpy(r->scr.base + (long)y * r->scr.rowbytes, r->fb + (size_t)y * r->dec.stride, rowb);
+    if (x0 < 0) x0 = 0;
+    if (x1 > r->W || x1 <= x0) { if (x1 <= x0) x0 = 0; x1 = r->W; }
+    b0 = ((size_t)x0 * r->bpp) & ~(size_t)7;              /* widen to 8-byte edges: */
+    b1 = ((size_t)x1 * r->bpp + 7) & ~(size_t)7;           /* a few extra pixels are harmless */
+    if (b1 > rowb) b1 = rowb;
+    for (y = y0; y < y1; y++) {
+        uint8_t *d = r->scr.base + (long)y * r->scr.rowbytes + b0;
+        const uint8_t *s = r->fb + (size_t)y * r->dec.stride + b0;
+        size_t n = b1 - b0;
+        if ((((unsigned long)d | (unsigned long)s | (unsigned long)n) & 7) == 0) copy8(d, s, n);
+        else memcpy(d, s, n);
+    }
+#ifdef RX_TEST
+    { extern double rx_test_bytes; rx_test_bytes += (double)(b1 - b0) * (y1 > y0 ? y1 - y0 : 0); }
+#endif
 }
 
-static void mark_rows(rx *r, int y, int h)
+/* something changed here outside the decoder (the pointer, a full repaint) */
+static void mark_area(rx *r, int x, int y, int w, int h)
 {
     int b;
-    if (h <= 0) return;
+    if (x < 0) { w += x; x = 0; }
+    if (x + w > r->W) w = r->W - x;
     if (y < 0) { h += y; y = 0; }
     if (y + h > r->H) h = r->H - y;
-    if (h <= 0) return;
-    for (b = y / G4_DIRTY_BAND; b <= (y + h - 1) / G4_DIRTY_BAND && b < r->dec.nbands; b++) r->dec.dirty_bands[b] = 1;
+    if (w <= 0 || h <= 0) return;
+    for (b = y / G4_DIRTY_BAND; b <= (y + h - 1) / G4_DIRTY_BAND && b < r->dec.nbands; b++) {
+        if (r->dec.dirty_bands[b] && r->dec.dirty_x1[b] <= r->dec.dirty_x0[b]) continue;   /* already whole rows */
+        r->dec.dirty_bands[b] = 1;
+        if (x < r->dec.dirty_x0[b]) r->dec.dirty_x0[b] = (uint16_t)x;
+        if (x + w > r->dec.dirty_x1[b]) r->dec.dirty_x1[b] = (uint16_t)(x + w);
+    }
     if (r->dec.dirty_y1 <= r->dec.dirty_y0) { r->dec.dirty_y0 = y; r->dec.dirty_y1 = y + h; }
     else {
         if (y < r->dec.dirty_y0) r->dec.dirty_y0 = y;
@@ -334,21 +372,29 @@ static void cursor_spot(rx *r, int *x, int *y)
 
 static void draw(rx *r)
 {
-    int cx, cy, sx0, sy0, b, start = -1;
+    int cx, cy, sx0, sy0, b;
     int show = r->cur_vis && r->cur_px && r->cur_w > 0;
     double t0 = plat_ms();
 
     cursor_spot(r, &cx, &cy);
     sx0 = cx - r->cur_hx; sy0 = cy - r->cur_hy;
-    if (r->oc_w) mark_rows(r, r->oc_y, r->oc_h);            /* clean where it was */
-    if (show) mark_rows(r, sy0, r->cur_h);
-    for (b = 0; b <= r->dec.nbands; b++) {                    /* runs of touched 16-row bands */
-        int on = b < r->dec.nbands && r->dec.dirty_bands[b];
-        if (on && start < 0) start = b;
-        if (!on && start >= 0) { copy_rows(r, start * G4_DIRTY_BAND, b * G4_DIRTY_BAND); start = -1; }
-    }
+    if (r->oc_w) mark_area(r, r->oc_x, r->oc_y, r->oc_w, r->oc_h);   /* clean where it was */
+    if (show) mark_area(r, sx0, sy0, r->cur_w, r->cur_h);
+    for (b = 0; b < r->dec.nbands; b++)                       /* each touched 16-row band: */
+        if (r->dec.dirty_bands[b])                            /* just its changed columns */
+            copy_area(r, r->dec.dirty_x0[b], r->dec.dirty_x1[b], b * G4_DIRTY_BAND, (b + 1) * G4_DIRTY_BAND);
     g4dec_reset_dirty(&r->dec);
     r->oc_w = 0;
+#ifdef RX_TEST
+    {   /* tests: the whole screen must now match what we hold, pointer aside */
+        extern long rx_test_draws, rx_test_bad_rows;
+        int y;
+        size_t rowb = (size_t)r->W * r->bpp;
+        rx_test_draws++;
+        for (y = 0; y < r->H; y++)
+            if (memcmp(r->scr.base + (long)y * r->scr.rowbytes, r->fb + (size_t)y * r->dec.stride, rowb)) rx_test_bad_rows++;
+    }
+#endif
 
     if (show) {
         int x, y;
@@ -596,7 +642,7 @@ int rx_poll(rx *r)
             return RX_ENDED;
         }
         r->shown = 1;
-        mark_rows(r, 0, r->H);                            /* paint everything once */
+        mark_area(r, 0, 0, r->W, r->H);                   /* paint everything once */
     }
     if (r->shown && (r->need_draw || r->cursor_dirty)) {
         draw(r);

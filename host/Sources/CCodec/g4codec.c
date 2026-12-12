@@ -1545,7 +1545,9 @@ int g4dec_init(g4_decoder *d, uint8_t *fb, int width, int height, int depth)
     d->stride = (size_t)width * d->bpp;
     d->nbands = (height + G4_DIRTY_BAND - 1) / G4_DIRTY_BAND;
     d->dirty_bands = (uint8_t *)calloc((size_t)d->nbands, 1);
-    if (!d->dirty_bands) return -1;
+    d->dirty_x0 = (uint16_t *)calloc((size_t)d->nbands, sizeof(uint16_t));
+    d->dirty_x1 = (uint16_t *)calloc((size_t)d->nbands, sizeof(uint16_t));
+    if (!d->dirty_bands || !d->dirty_x0 || !d->dirty_x1) { g4dec_free(d); return -1; }
     g4dec_reset_dirty(d);
     return 0;
 }
@@ -1567,20 +1569,32 @@ void g4dec_free(g4_decoder *d)
     free(d->scratch); d->scratch = NULL; d->scratch_cap = 0;
     free(d->cache); d->cache = NULL; d->cache_slots = 0;
     free(d->dirty_bands); d->dirty_bands = NULL; d->nbands = 0;
+    free(d->dirty_x0); d->dirty_x0 = NULL;
+    free(d->dirty_x1); d->dirty_x1 = NULL;
 }
 void g4dec_reset_dirty(g4_decoder *d)
 {
     d->dirty_y0 = d->height; d->dirty_y1 = 0;
     if (d->dirty_bands) memset(d->dirty_bands, 0, (size_t)d->nbands);
+    if (d->dirty_x0) {
+        int b;
+        for (b = 0; b < d->nbands; b++) { d->dirty_x0[b] = (uint16_t)d->width; d->dirty_x1[b] = 0; }
+    }
 }
 
-static void mark_dirty(g4_decoder *d, int y, int h)
+static void mark_dirty(g4_decoder *d, int x, int y, int w, int h)
 {
     int b;
     if (y < d->dirty_y0) d->dirty_y0 = y;
     if (y + h > d->dirty_y1) d->dirty_y1 = y + h;
     if (d->dirty_bands)
-        for (b = y / G4_DIRTY_BAND; b * G4_DIRTY_BAND < y + h && b < d->nbands; b++) d->dirty_bands[b] = 1;
+        for (b = y / G4_DIRTY_BAND; b * G4_DIRTY_BAND < y + h && b < d->nbands; b++) {
+            d->dirty_bands[b] = 1;
+            if (d->dirty_x0) {
+                if (x < d->dirty_x0[b]) d->dirty_x0[b] = (uint16_t)x;
+                if (x + w > d->dirty_x1[b]) d->dirty_x1[b] = (uint16_t)(x + w);
+            }
+        }
 }
 
 int g4dec_frame(g4_decoder *d, const uint8_t *p, size_t len, uint32_t *frame_id)
@@ -1792,7 +1806,7 @@ int g4dec_frame(g4_decoder *d, const uint8_t *p, size_t len, uint32_t *frame_id)
         default:
             return -6;
         }
-        mark_dirty(d, (int)y, (int)h);
+        mark_dirty(d, (int)x, (int)y, (int)w, (int)h);
     }
     return 0;
 }

@@ -270,6 +270,9 @@ typedef struct {
     int      nbands;
     uint8_t *cache;                /* slots * 32*32*bpp */
     int      cache_slots;
+    /* per band: the columns decoded rects touched, x1 exclusive. A band
+       marked dirty some other way can have x1 <= x0: treat it as whole rows. */
+    uint16_t *dirty_x0, *dirty_x1;
 } g4_decoder;
 
 #define G4_DIRTY_BAND 16
