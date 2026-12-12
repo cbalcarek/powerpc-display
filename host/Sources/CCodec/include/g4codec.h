@@ -287,6 +287,9 @@ void g4_yuv_row(const uint8_t *in, uint8_t *out, unsigned w);
    ((w+1)/2)-pixel rows (8 * ((w+1)/2) bytes, 4-byte aligned). Encoder and
    decoder both use this, so the encoder's model stays exact. */
 void g4_yuvh_paint(const uint8_t *src, unsigned w, unsigned h, uint8_t *dst, size_t stride, uint8_t *rows);
+/* the same at 4 (A,R,G,B) or 2 (16-bit wire) bytes per pixel; rows also
+   needs 4*w bytes more at 2 */
+void g4_yuvh_paint_bpp(const uint8_t *src, unsigned w, unsigned h, uint8_t *dst, size_t stride, uint8_t *rows, int bpp);
 int  g4_yuv_simd_available(void);   /* 1 if built with AltiVec */
 void g4_yuv_set_simd(int on);       /* default on; for speed comparisons */
 int  g4_yuv_get_simd(void);

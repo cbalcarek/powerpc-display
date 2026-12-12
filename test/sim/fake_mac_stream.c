@@ -89,19 +89,26 @@ int main(int argc,char**argv){
         return (match==1&&done&&pong2)?0:1;
     }
     if(getenv("STREAM")){ /* 12 s of frames (~20/s) and pings, then silence */
-        uint32_t id=1; double ts=now(), lp=0; int k;
+        uint32_t id=1; double ts=now(), lp=0; int k; unsigned vids=0;
+        if(getenv("VIDEO")){ g4enc_set_yuv(e,1); g4enc_set_yuv_half(e,1); }
         fcntl(fd,F_SETFL,O_NONBLOCK);
         while(now()-ts<12000){
-            if(getenv("SMALL")){ /* like typing and buttons: a few small areas change */
+            if(getenv("VIDEO")){ /* a 480x270 moving picture at ~20 fps */
+                int y2,x2,vw=W<480?W:480,vh=H<270?H:270; for(y2=0;y2<vh;y2++) for(x2=0;x2<vw;x2++){ uint8_t*q=bgra+((size_t)(y2+40)*W+x2+40)*4;
+                    q[0]=(uint8_t)(x2+id*7+(rand()&15)); q[1]=(uint8_t)(y2*2+id*3); q[2]=(uint8_t)((x2+y2)/2+id*5); q[3]=255; }
+                g4enc_set_time(e,(uint32_t)(now()-ts)+1000);
+            } else if(getenv("SMALL")){ /* like typing and buttons: a few small areas change */
                 int r2,y2,x2; for(r2=0;r2<3;r2++){ int rx=(int)((id*137+r2*311)%(unsigned)(W-120)), ry=(int)((id*71+r2*193)%(unsigned)(H-24));
                     for(y2=ry;y2<ry+20;y2++) for(x2=rx;x2<rx+110;x2++) bgra[((size_t)y2*W+x2)*4+(id%3)]^=0x5a; } }
             else for(k=0;k<W*40*4;k++) bgra[(size_t)(id%(H/40))*W*40*4+k]^=0x5a;
-            g4enc_ingest_bgra(e,bgra,W*4); len=g4enc_encode(e,++id,&out,&st);
+            g4enc_ingest_bgra(e,bgra,W*4); len=g4enc_encode(e,++id,&out,&st); vids+=st.yuvs;
             fcntl(fd,F_SETFL,0); if(len) write(fd,out,len);
             if(now()-lp>1000){ping[3]++; msg(fd,G4_MSG_PING,ping,4); lp=now();}
             fcntl(fd,F_SETFL,O_NONBLOCK); while(read(fd,b,sizeof b)>0); usleep(50000);
         }
         fcntl(fd,F_SETFL,0);
+        if(getenv("VIDEO")) printf("SIM: sent %u video rects (%d-bit)\n",vids,depth);
+        if(getenv("MODELIMG")){FILE*f=fopen(getenv("MODELIMG"),"wb");fwrite(g4enc_model(e),1,(size_t)W*H*(depth==16?2:4),f);fclose(f);}
         if(getenv("HOSTIMG")){FILE*f=fopen(getenv("HOSTIMG"),"wb");fwrite(bgra,1,(size_t)W*H*4,f);fclose(f);}
     }
     if(getenv("SLEEPMSG")){ msg(fd,11,0,0); puts("SIM: sent SLEEP"); t0=now(); while(read(fd,b,sizeof b)>0); printf("SIM: client closed %.1f s after SLEEP\n",(now()-t0)/1000); return 0; }

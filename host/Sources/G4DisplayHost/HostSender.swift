@@ -164,6 +164,13 @@ extension Host {
     /// The level actually used: what the settings and the PowerPC app allow.
     var effectiveVideoLevel: Int {
         guard clientYUV, smoothVideo else { return 0 }
+        if depth == 16 {
+            // thousands of colours (e.g. a Twentieth Anniversary Mac): full-
+            // resolution 4:2:2 is as many bytes as the lossless pixels, so
+            // smooth video there means half resolution
+            guard clientHalfVideo else { return 0 }
+            return fastVideo && videoLevel == 0 ? 0 : 2
+        }
         guard fastVideo else { return 1 }
         return min(videoLevel, clientHalfVideo ? 2 : 1)
     }

@@ -342,16 +342,17 @@ static int lz4_selftest(void)
 
 /* 4:2:2 video path: the client must always equal the encoder's model, and
    once the video stops everything must become exact again */
-static int one_yuv(int w, int h, int with_cache, int half)
+static int one_yuv_d(int w, int h, int with_cache, int half, int depth)
 {
-    g4_encoder *e = g4enc_create(w, h, 32);
-    uint8_t *fb = (uint8_t *)calloc((size_t)w * h, 4);
+    g4_encoder *e = g4enc_create(w, h, depth);
+    int bpp = depth == 16 ? 2 : 4;
+    uint8_t *fb = (uint8_t *)calloc((size_t)w * h, (size_t)bpp);
     uint8_t *src = (uint8_t *)malloc((size_t)w * h * 4);
     g4_decoder d;
     uint32_t fid = 0, t = 5000;
     int i, fails = 0, x, y, yuvs = 0, refreshes = 0, fuzzed = 0;
     double vbytes = 0;
-    g4dec_init(&d, fb, w, h, 32);
+    g4dec_init(&d, fb, w, h, depth);
     if (with_cache) { g4dec_enable_cache(&d, 512); g4enc_enable_cache(e, 512); }
     g4enc_set_yuv(e, 1);
     g4enc_set_yuv_half(e, half);
@@ -365,18 +366,18 @@ static int one_yuv(int w, int h, int with_cache, int half)
             int rc = g4dec_frame(&d, msg + G4_HDR_SIZE, n - G4_HDR_SIZE, NULL);       \
             if (rc) { printf("yuv %dx%d: decode error %d\n", w, h, rc); fails++; }    \
             if (fuzzed < 300) {                                                        \
-                uint8_t *buf = (uint8_t *)malloc(n), *fb2 = (uint8_t *)calloc((size_t)w * h, 4); \
+                uint8_t *buf = (uint8_t *)malloc(n), *fb2 = (uint8_t *)calloc((size_t)w * h, (size_t)bpp); \
                 g4_decoder d2; int k;                                                  \
                 memcpy(buf, msg, n);                                                   \
                 for (k = 0; k < 6; k++) buf[G4_HDR_SIZE + rnd() % (n - G4_HDR_SIZE)] ^= (uint8_t)(1 + rnd() % 255); \
-                g4dec_init(&d2, fb2, w, h, 32); if (with_cache) g4dec_enable_cache(&d2, 512); \
+                g4dec_init(&d2, fb2, w, h, depth); if (with_cache) g4dec_enable_cache(&d2, 512); \
                 g4dec_frame(&d2, buf + G4_HDR_SIZE, n - G4_HDR_SIZE, NULL);           \
                 g4dec_free(&d2); free(fb2); free(buf); fuzzed++;                       \
             }                                                                          \
         }                                                                              \
-        if (memcmp(fb, g4enc_model(e), (size_t)w * h * 4)) {                           \
+        if (memcmp(fb, g4enc_model(e), (size_t)w * h * bpp)) {                         \
             printf("yuv %dx%d frame %u: client != model\n", w, h, fid); fails++; }    \
-        if ((expect_exact) && memcmp(fb, g4enc_current(e), (size_t)w * h * 4)) {      \
+        if ((expect_exact) && memcmp(fb, g4enc_current(e), (size_t)w * h * bpp)) {    \
             printf("yuv %dx%d frame %u: not exact after refresh\n", w, h, fid); fails++; } \
     } while (0)
 
@@ -411,7 +412,7 @@ static int one_yuv(int w, int h, int with_cache, int half)
     g4enc_set_yuv(e, 0);
     for (i = 0; i < 5; i++) { src[(size_t)(h / 2) * w * 4 + 4 * (size_t)i] ^= 0x33; t += 33; YSTEP(1); }
 
-    printf("yuv %dx%d%s%s: %d video rects, %d tiles refreshed, avg video frame %.0f KB, %s\n", w, h,
+    printf("yuv %dx%d %d-bit%s%s: %d video rects, %d tiles refreshed, avg video frame %.0f KB, %s\n", w, h, depth,
            with_cache ? " +cache" : "", half ? " half-res" : "", yuvs, refreshes, yuvs ? vbytes / 1024 / 40 : 0.0, fails ? "FAILED" : "ok");
 #undef YSTEP
     g4dec_free(&d); free(fb); free(src); g4enc_destroy(e);
@@ -420,6 +421,51 @@ static int one_yuv(int w, int h, int with_cache, int half)
 
 /* dirty-rect ingestion: only the rects that changed are converted and
    compared; the client must still match the true screen exactly */
+static int one_yuv(int w, int h, int with_cache, int half) { return one_yuv_d(w, h, with_cache, half, 32); }
+
+/* video on a thousands-of-colours screen must look like the millions-of-
+   colours result packed to 16 bits (it starts from 5-bit pixels, so not
+   bit-identical): measured per channel in 5-bit steps */
+static int yuv16_like_32(int half)
+{
+    int w = 320, h = 240, depth, i, x, y, fails = 0;
+    uint8_t *src = (uint8_t *)malloc((size_t)w * h * 4), *fb32 = (uint8_t *)calloc((size_t)w * h, 4), *fb16 = (uint8_t *)calloc((size_t)w * h, 2);
+    double sum = 0; long n = 0; int worst = 0, yuvs16 = 0;
+    g4_encoder *e[2]; g4_decoder d[2];
+    for (depth = 0; depth < 2; depth++) {
+        e[depth] = g4enc_create(w, h, depth ? 16 : 32);
+        g4dec_init(&d[depth], depth ? fb16 : fb32, w, h, depth ? 16 : 32);
+        g4enc_set_yuv(e[depth], 1); g4enc_set_yuv_half(e[depth], half);
+    }
+    for (i = 0; i < 30; i++) {                                   /* a smooth moving picture */
+        for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+            uint8_t *q = src + ((size_t)y * w + x) * 4;
+            q[0] = (uint8_t)(x + i * 7); q[1] = (uint8_t)(y * 2 + i * 3); q[2] = (uint8_t)((x + y) / 2 + i * 5); q[3] = 255;
+        }
+        for (depth = 0; depth < 2; depth++) {
+            const uint8_t *msg; size_t len; g4_enc_stats st;
+            g4enc_ingest_bgra(e[depth], src, (size_t)w * 4); g4enc_set_time(e[depth], (uint32_t)(5000 + i * 33));
+            len = g4enc_encode(e[depth], (uint32_t)i + 1, &msg, &st);
+            if (depth) yuvs16 += st.yuvs;
+            if (len && g4dec_frame(&d[depth], msg + G4_HDR_SIZE, len - G4_HDR_SIZE, NULL)) { printf("yuv16: decode error\n"); fails++; }
+        }
+        if (memcmp(fb16, g4enc_model(e[1]), (size_t)w * h * 2)) { printf("yuv16: client != model\n"); fails++; break; }
+    }
+    for (i = 0; i < w * h; i++) {                                /* last frame: 16-bit vs 32-bit packed */
+        unsigned v = ((unsigned)fb16[2 * i] << 8) | fb16[2 * i + 1], c;
+        for (c = 0; c < 3; c++) {
+            int a = (int)((v >> (10 - 5 * c)) & 31), b = fb32[4 * i + 1 + c] >> 3, dd = abs(a - b);
+            sum += dd; n++; if (dd > worst) worst = dd;
+        }
+    }
+    printf("16-bit video%s vs 32-bit: mean difference %.2f, worst %d (5-bit steps), %d video rects, %s\n",
+           half ? " (half-res)" : "", sum / n, worst, yuvs16, (sum / n > 1.0 || worst > 6 || !yuvs16 || fails) ? "FAILED" : "ok");
+    if (sum / n > 1.0 || worst > 6 || !yuvs16) fails++;
+    for (depth = 0; depth < 2; depth++) { g4dec_free(&d[depth]); g4enc_destroy(e[depth]); }
+    free(src); free(fb32); free(fb16);
+    return fails;
+}
+
 static int run_rects(int depth, int yuv)
 {
     g4_encoder *e = g4enc_create(W, H, depth), *ref = g4enc_create(W, H, depth);
@@ -517,6 +563,13 @@ static int run_yuv(void)
     fails += one_yuv(W, H, 0, 1);
     fails += one_yuv(101, 67, 1, 1);     /* odd sizes at half resolution */
     fails += one_yuv(103, 69, 0, 1);
+    /* thousands of colours (0.15: a Twentieth Anniversary Mac) */
+    fails += one_yuv_d(W, H, 1, 0, 16);
+    fails += one_yuv_d(W, H, 0, 1, 16);
+    fails += one_yuv_d(101, 67, 1, 1, 16);
+    fails += one_yuv_d(103, 69, 0, 0, 16);
+    fails += yuv16_like_32(0);
+    fails += yuv16_like_32(1);
     return fails;
 }
 
@@ -579,7 +632,7 @@ int main(int argc, char **argv)
     }
     if (argc > 1 && !strcmp(argv[1], "yuv")) {          /* just the video path + dirty rects */
         fails += run_yuv();
-        fails += run_rects(32, 0); fails += run_rects(32, 1); fails += run_rects(16, 0);
+        fails += run_rects(32, 0); fails += run_rects(32, 1); fails += run_rects(16, 0); fails += run_rects(16, 1);
         printf(fails ? "\nFAILED (%d)\n" : "\nALL TESTS PASSED\n", fails);
         return fails != 0;
     }
@@ -589,7 +642,7 @@ int main(int argc, char **argv)
     fails += run(16, G4_DEFAULT_SLOTS, 0);
     fails += run(16, G4_DEFAULT_SLOTS, 1);
     fails += run_yuv();
-    fails += run_rects(32, 0); fails += run_rects(32, 1); fails += run_rects(16, 0);
+    fails += run_rects(32, 0); fails += run_rects(32, 1); fails += run_rects(16, 0); fails += run_rects(16, 1);
     fails += run_audio();
     printf(fails ? "\nFAILED (%d)\n" : "\nALL TESTS PASSED\n", fails);
     return fails != 0;

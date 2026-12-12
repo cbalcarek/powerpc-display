@@ -243,20 +243,56 @@ static void yuvh_row_out(const uint8_t *a, const uint8_t *b, unsigned hw, uint8_
     }
 }
 
-void g4_yuvh_paint(const uint8_t *src, unsigned w, unsigned h, uint8_t *dst, size_t stride, uint8_t *rows)
+/* ---- video on thousands-of-colours screens ----
+   Video is decoded to A,R,G,B and then packed to the wire's 16-bit pixels
+   (x1555, big-endian) exactly as screen captures are (ingest_rows): top 5
+   bits of each channel. Decoder and encoder model use the same code. */
+static void argb_to_wire16(const uint8_t *s, uint8_t *d, unsigned w)
+{
+    unsigned i;
+    for (i = 0; i < w; i++, s += 4, d += 2) {
+        unsigned v = 0x8000u | ((unsigned)(s[1] >> 3) << 10) | ((unsigned)(s[2] >> 3) << 5) | (unsigned)(s[3] >> 3);
+        d[0] = (uint8_t)(v >> 8); d[1] = (uint8_t)v;
+    }
+}
+
+/* a 16-bit wire pixel widened to A,R,G,B (5 bits to 8: v<<3 | v>>2) */
+static uint32_t wire16_argb(const uint8_t *p)
+{
+    unsigned v = ((unsigned)p[0] << 8) | p[1], r = (v >> 10) & 31, g = (v >> 5) & 31, b = v & 31;
+    uint8_t q[4];
+    q[0] = 0xFF; q[1] = (uint8_t)(r << 3 | r >> 2); q[2] = (uint8_t)(g << 3 | g >> 2); q[3] = (uint8_t)(b << 3 | b >> 2);
+    return ld32(q);
+}
+
+/* half-res video, painted at 4 (A,R,G,B) or 2 (16-bit wire) bytes per
+   pixel. rows: 8*hw + 8 bytes, plus 4*w for bpp 2 */
+void g4_yuvh_paint_bpp(const uint8_t *src, unsigned w, unsigned h, uint8_t *dst, size_t stride, uint8_t *rows, int bpp)
 {
     unsigned hw = (w + 1) / 2, hh = (h + 1) / 2, pairs = (hw + 1) / 2, j;
     size_t rowy = (size_t)pairs * 4;
-    uint8_t *a = rows, *b = rows + 4 * (size_t)hw, *t;
+    uint8_t *a = rows, *b = rows + 4 * (size_t)hw, *t, *tmp = rows + 8 * (size_t)hw + 8;
     if (!w || !h) return;
     g4_yuv_row(src, a, hw);
     for (j = 0; j < hh; j++) {
         int more = j + 1 < hh;
+        uint8_t *d0 = dst + (size_t)(2 * j) * stride, *d1 = d0 + stride;
         if (more) g4_yuv_row(src + (size_t)(j + 1) * rowy, b, hw);
-        yuvh_row_out(a, a, hw, dst + (size_t)(2 * j) * stride, w);
-        if (2 * j + 1 < h) yuvh_row_out(a, more ? b : a, hw, dst + (size_t)(2 * j + 1) * stride, w);
+        if (bpp == 4) {
+            yuvh_row_out(a, a, hw, d0, w);
+            if (2 * j + 1 < h) yuvh_row_out(a, more ? b : a, hw, d1, w);
+        } else {
+            yuvh_row_out(a, a, hw, tmp, w);
+            argb_to_wire16(tmp, d0, w);
+            if (2 * j + 1 < h) { yuvh_row_out(a, more ? b : a, hw, tmp, w); argb_to_wire16(tmp, d1, w); }
+        }
         t = a; a = b; b = t;
     }
+}
+
+void g4_yuvh_paint(const uint8_t *src, unsigned w, unsigned h, uint8_t *dst, size_t stride, uint8_t *rows)
+{
+    g4_yuvh_paint_bpp(src, w, h, dst, stride, rows, 4);
 }
 
 /* ======================================================================
@@ -448,7 +484,7 @@ static void cache_clear(g4_encoder *e)
 
 void g4enc_set_time(g4_encoder *e, uint32_t ms) { e->now_ms = ms; e->clock_set = 1; }
 
-void g4enc_set_yuv(g4_encoder *e, int on) { e->yuv = on && e->depth == 32; }
+void g4enc_set_yuv(g4_encoder *e, int on) { e->yuv = on != 0; }   /* 16-bit too (0.15) */
 void g4enc_set_yuv_half(g4_encoder *e, int on) { e->yuvh = on != 0; }
 void g4enc_set_palette(g4_encoder *e, int on) { e->pal = on != 0; }
 
@@ -1315,7 +1351,7 @@ static int encode_rect(g4_encoder *e, const mrect *r, uint8_t **wp, g4_enc_stats
 static int encode_rect_yuv(g4_encoder *e, const mrect *r, uint8_t **wp, g4_enc_stats *st)
 {
     int pairs = (r->w + 1) / 2, y, k;
-    size_t rowy = (size_t)pairs * 4, raw = rowy * r->h, xoff = (size_t)r->x * 4;
+    size_t rowy = (size_t)pairs * 4, raw = rowy * r->h, xoff = (size_t)r->x * e->bpp;
     size_t pos = (size_t)(*wp - e->out), clen;
     uint8_t *p;
 
@@ -1328,9 +1364,17 @@ static int encode_rect_yuv(g4_encoder *e, const mrect *r, uint8_t **wp, g4_enc_s
         for (k = 0; k < pairs; k++) {
             int x0 = 2 * k, x1 = x0 + 1 < r->w ? x0 + 1 : x0;
             uint8_t tmp[4];
-            g4_yuv_from_pair(c + 4 * x0, c + 4 * x1, g + 4 * k);
-            if (x1 != x0) g4_yuv_to_pair(g + 4 * k, m + 4 * x0, m + 4 * x1);
-            else          g4_yuv_to_pair(g + 4 * k, m + 4 * x0, tmp);
+            if (e->bpp == 4) {
+                g4_yuv_from_pair(c + 4 * x0, c + 4 * x1, g + 4 * k);
+                if (x1 != x0) g4_yuv_to_pair(g + 4 * k, m + 4 * x0, m + 4 * x1);
+                else          g4_yuv_to_pair(g + 4 * k, m + 4 * x0, tmp);
+            } else {                          /* 16-bit: widen, convert, pack what the client paints */
+                uint32_t a = wire16_argb(c + 2 * x0), b = wire16_argb(c + 2 * x1);
+                uint8_t two[8];
+                g4_yuv_from_pair((const uint8_t *)&a, (const uint8_t *)&b, g + 4 * k);
+                g4_yuv_to_pair(g + 4 * k, two, two + 4);
+                argb_to_wire16(two, m + 2 * x0, x1 != x0 ? 2 : 1);
+            }
         }
     }
     if (st) { st->raw_bytes += (uint32_t)((size_t)r->w * r->h * 4); st->yuvs++; st->rects++; }
@@ -1354,13 +1398,13 @@ static int encode_rect_yuvh(g4_encoder *e, const mrect *r, uint8_t **wp, g4_enc_
 {
     unsigned w = (unsigned)r->w, h = (unsigned)r->h, hw = (w + 1) / 2, hh = (h + 1) / 2;
     unsigned pairs = (hw + 1) / 2, j, k;
-    size_t rowy = (size_t)pairs * 4, raw = rowy * hh, xoff = (size_t)r->x * 4;
+    size_t rowy = (size_t)pairs * 4, raw = rowy * hh, xoff = (size_t)r->x * e->bpp;
     size_t pos = (size_t)(*wp - e->out), clen;
     uint8_t *p;
 
     if (ensure(&e->gather, &e->gather_cap, raw)) return -1;
     if (ensure(&e->lz, &e->lz_cap, g4_lz4_bound(raw))) return -1;
-    if (ensure(&e->hrows, &e->hrows_cap, (size_t)hw * 8 + 8)) return -1;
+    if (ensure(&e->hrows, &e->hrows_cap, (size_t)hw * 8 + 8 + (size_t)w * 4)) return -1;
     for (j = 0; j < hh; j++) {
         const uint8_t *r0 = e->cur + (size_t)(r->y + 2 * j) * e->stride + xoff;
         const uint8_t *r1 = 2 * j + 1 < h ? r0 + e->stride : r0;
@@ -1371,13 +1415,17 @@ static int encode_rect_yuvh(g4_encoder *e, const mrect *r, uint8_t **wp, g4_enc_
             for (t = 0; t < 2; t++) {
                 unsigned hx = 2 * k + (unsigned)t < hw ? 2 * k + (unsigned)t : hw - 1;
                 unsigned x0 = 2 * hx, x1 = x0 + 1 < w ? x0 + 1 : x0;
-                q[t] = avg_px(avg_px(ld32(r0 + 4 * x0), ld32(r0 + 4 * x1)),
-                              avg_px(ld32(r1 + 4 * x0), ld32(r1 + 4 * x1)));
+                if (e->bpp == 4)
+                    q[t] = avg_px(avg_px(ld32(r0 + 4 * x0), ld32(r0 + 4 * x1)),
+                                  avg_px(ld32(r1 + 4 * x0), ld32(r1 + 4 * x1)));
+                else
+                    q[t] = avg_px(avg_px(wire16_argb(r0 + 2 * x0), wire16_argb(r0 + 2 * x1)),
+                                  avg_px(wire16_argb(r1 + 2 * x0), wire16_argb(r1 + 2 * x1)));
             }
             g4_yuv_from_pair((const uint8_t *)&q[0], (const uint8_t *)&q[1], g + 4 * k);
         }
     }
-    g4_yuvh_paint(e->gather, w, h, e->model + (size_t)r->y * e->stride + xoff, e->stride, e->hrows);
+    g4_yuvh_paint_bpp(e->gather, w, h, e->model + (size_t)r->y * e->stride + xoff, e->stride, e->hrows, e->bpp);
     if (st) { st->raw_bytes += (uint32_t)((size_t)w * h * 4); st->yuvs++; st->rects++; }
 
     clen = g4_lz4_compress(e->gather, raw, e->lz, e->lz_cap);
@@ -1701,16 +1749,16 @@ int g4dec_frame(g4_decoder *d, const uint8_t *p, size_t len, uint32_t *frame_id)
             unsigned pairs = (w + 1) / 2;
             size_t rowy = (size_t)pairs * 4, raw = rowy * h, clen;
             const uint8_t *src;
-            if (d->bpp != 4) return -8;
+            size_t need = raw + (d->bpp == 2 ? (size_t)w * 4 + 8 : 0);   /* + one A,R,G,B row at 16-bit */
             if (end - p < 4) return -2;
             clen = g4_get32(p); p += 4;
+            if (need > d->scratch_cap) {
+                uint8_t *nb = (uint8_t *)realloc(d->scratch, need);
+                if (!nb) return -5;
+                d->scratch = nb; d->scratch_cap = need;
+            }
             if (clen) {
                 if ((size_t)(end - p) < clen) return -2;
-                if (raw > d->scratch_cap) {
-                    uint8_t *nb = (uint8_t *)realloc(d->scratch, raw);
-                    if (!nb) return -5;
-                    d->scratch = nb; d->scratch_cap = raw;
-                }
                 if (g4_lz4_decompress(p, clen, d->scratch, raw)) return -4;
                 src = d->scratch;
                 p += clen;
@@ -1719,8 +1767,15 @@ int g4dec_frame(g4_decoder *d, const uint8_t *p, size_t len, uint32_t *frame_id)
                 src = p;
                 p += raw;
             }
-            for (r = 0; r < (int)h; r++)
-                g4_yuv_row(src + (size_t)r * rowy, d->fb + (size_t)(y + r) * d->stride + xoff, w);
+            for (r = 0; r < (int)h; r++) {
+                uint8_t *o = d->fb + (size_t)(y + r) * d->stride + xoff;
+                if (d->bpp == 4) g4_yuv_row(src + (size_t)r * rowy, o, w);
+                else {
+                    uint8_t *tmp = d->scratch + raw;
+                    g4_yuv_row(src + (size_t)r * rowy, tmp, w);
+                    argb_to_wire16(tmp, o, w);
+                }
+            }
             break;
         }
         case G4_RECT_PAL: {
@@ -1780,10 +1835,10 @@ int g4dec_frame(g4_decoder *d, const uint8_t *p, size_t len, uint32_t *frame_id)
             unsigned hw = (w + 1) / 2, hh = (h + 1) / 2, pairs = (hw + 1) / 2;
             size_t rowy = (size_t)pairs * 4, raw = rowy * hh, clen, need;
             const uint8_t *src;
-            if (d->bpp != 4) return -8;
             if (end - p < 4) return -2;
             clen = g4_get32(p); p += 4;
-            need = (clen ? raw : 0) + (size_t)hw * 8 + 8;      /* decompressed data + two rows */
+            need = (clen ? raw : 0) + (size_t)hw * 8 + 8          /* decompressed data + two rows */
+                 + (d->bpp == 2 ? (size_t)w * 4 : 0);             /* + a full row at 16-bit */
             if (need > d->scratch_cap) {
                 uint8_t *nb = (uint8_t *)realloc(d->scratch, need);
                 if (!nb) return -5;
@@ -1799,8 +1854,8 @@ int g4dec_frame(g4_decoder *d, const uint8_t *p, size_t len, uint32_t *frame_id)
                 src = p;
                 p += raw;
             }
-            g4_yuvh_paint(src, w, h, d->fb + (size_t)y * d->stride + xoff, d->stride,
-                          d->scratch + (clen ? raw : 0));
+            g4_yuvh_paint_bpp(src, w, h, d->fb + (size_t)y * d->stride + xoff, d->stride,
+                              d->scratch + (clen ? raw : 0), d->bpp);
             break;
         }
         default:

@@ -172,7 +172,9 @@ rx *rx_begin(void)
     g4_put16(hello + G4_HDR_SIZE + 6, (uint32_t)r->W);
     g4_put16(hello + G4_HDR_SIZE + 8, (uint32_t)r->H);
     hello[G4_HDR_SIZE + 10] = (uint8_t)r->depth;
-    hello[G4_HDR_SIZE + 11] = (uint8_t)((r->depth == 32 ? G4_HELLO_FLAG_YUV | G4_HELLO_FLAG_YUVH : 0) |
+    /* video (4:2:2 and half resolution) at thousands of colours too: Mac
+       apps 0.15+ send it at 16-bit, older ones only at 32-bit */
+    hello[G4_HDR_SIZE + 11] = (uint8_t)(G4_HELLO_FLAG_YUV | G4_HELLO_FLAG_YUVH |
                                         G4_HELLO_FLAG_AUTH | G4_HELLO_FLAG_PAL | G4_HELLO_FLAG_INPUT |
                                         (plat_sound_available() ? G4_HELLO_FLAG_AUDIO : 0));
     g4_put16(hello + G4_HDR_SIZE + 12, (uint32_t)r->dec.cache_slots);

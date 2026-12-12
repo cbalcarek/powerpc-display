@@ -168,6 +168,10 @@ mouse, sound, pairing. What's different:
 - No automatic updates from your Mac: copy a new `.bin` over to update.
 - No AltiVec and no sleep handling; it draws straight to the screen, so older
   machines show fewer frames per second when a lot changes.
+- Video on a thousands-of-colours screen (like the Twentieth Anniversary
+  Mac's) is sent at half resolution while it plays, sharp again once it
+  stops: full-resolution video would be as many bytes as the pixels
+  themselves. Needs the Mac app 0.15 or later.
 
 ## 3. The Apple Silicon (or Intel) Mac (macOS 12.3+)
 

@@ -145,6 +145,15 @@ then Connect from the M1 (the offer is made on connect, and rechecked every
 - Colin installs it by downloading the .bin in an OS 9 browser from the Share
   window's address; StuffIt Expander decodes it. No automatic updates.
 - Attach `PowerPC-Display-OS9.bin` to releases too; the updaters ignore it.
+- Colin's OS 9 Mac is a Twentieth Anniversary Mac ("Mac20": 603e 250 MHz,
+  800x600 thousands of colours, 10BASE-T card), on a direct cable to the
+  M1's Ethernet: M1 `10.99.0.1`, TAM `10.99.0.2`, both set manually (with
+  169.254 self-assigned addresses macOS sends link-local traffic out of Wi-Fi).
+  Over that cable the TAM downloads from the Share window at
+  `http://10.99.0.1:8000/releases/PowerPC-Display-OS9.bin`.
+- Video at 16-bit (0.15+): the decoder paints YUV/YUVH into 16-bit, and the Mac
+  maps "smooth" to half resolution for 16-bit receivers. `os9/test/run.sh`
+  checks the receiver's final screen equals the Mac's model byte for byte.
 
 ## Checking work here (Linux cloud session)
 

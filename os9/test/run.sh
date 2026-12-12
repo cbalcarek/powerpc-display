@@ -51,5 +51,17 @@ wait || true
 grep "FAKE: copied" rx4.log
 grep -q "screen rows not matching: 0$" rx4.log || { echo "SCREEN DOESN'T MATCH"; fail=1; }
 
+echo "== video at thousands of colours (16-bit, half resolution) =="
+NOKEYS=1 DEPTH=16 W=800 H=600 SCREENIMG=$PWD/screen5.raw HOME=$PWD/home timeout 22 ./rx > rx5.log 2>&1 &
+sleep 0.3
+if MODELIMG=$PWD/model5.raw VIDEO=1 STREAM=1 timeout 20 ./fake_mac_stream known > mac5.log; then echo "ok"; else echo "FAILED"; fail=1; fi
+wait || true
+if cmp -s screen5.raw model5.raw; then echo "screen = what the Mac sent, byte for byte"; else echo "SCREEN DIFFERS FROM THE MAC'S MODEL"; fail=1; fi
+grep "video rects" mac5.log
+grep -q "sent [1-9][0-9]* video rects" mac5.log || { echo "no video was sent"; fail=1; }
+grep -i "error\|bad frame" rx5.log && fail=1
+grep -q "screen rows not matching: 0$" rx5.log || { echo "SCREEN DOESN'T MATCH"; fail=1; }
+grep "FAKE: .* draws" rx5.log
+
 [ $fail = 0 ] && echo "ALL OS 9 CORE SIMULATIONS PASSED" || echo "Logs: $OUT"
 exit $fail

@@ -74,7 +74,8 @@ int plat_screen_take(rx_screen *s)
     fprintf(stderr, "FAKE: took the screen %dx%d %d-bit\n", SW, SH, SD);
     return 0;
 }
-void plat_screen_release(void) { fprintf(stderr, "FAKE: released the screen\n"); }
+void plat_screen_release(void) {
+    if (screen && getenv("SCREENIMG")) { FILE *f = fopen(getenv("SCREENIMG"), "wb"); fwrite(screen, 1, (size_t)SW * SH * SD / 8, f); fclose(f); } fprintf(stderr, "FAKE: released the screen\n"); }
 
 void plat_input(int *x, int *y, int *buttons, unsigned char keys[16])
 {
