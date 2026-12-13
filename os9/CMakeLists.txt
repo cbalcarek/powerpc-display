@@ -15,6 +15,7 @@ add_application(PowerPCDisplay
     ${CODEC}/g4nacl.c
     ${CODEC}/g4yuv_altivec.c
     PowerPCDisplay.r
+    Icon.r
     CREATOR "PPDs"
     )
 target_include_directories(PowerPCDisplay PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CODEC}/include)
